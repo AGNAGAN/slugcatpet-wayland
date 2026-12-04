@@ -454,7 +454,7 @@ class SettingsWindow(QWidget):
         if not (w.cursor_hijack_available and w.cursor_shape_available):
             hint = QLabel(t("settings_cursor_unavailable"))
             hint.setWordWrap(True)
-            hint.setStyleSheet("color: palette(mid);")
+            hint.setStyleSheet(qss.DIM_TEXT)
             v.addWidget(hint)
         self._check(
             v,
@@ -501,7 +501,10 @@ class SettingsWindow(QWidget):
         self._row(v, "settings_fps", combo)
         self._fps_combo = combo
         self._check(
-            v, "settings_power_save", w.cfg_power_save, lambda on: (w.set_power_save(on), self._write_state())
+            v,
+            "settings_power_save",
+            w.cfg_power_save,
+            lambda on: (w.set_power_save(on), self.refresh_fps(), self._write_state()),
         )
 
     def _section_system(self, v):
@@ -546,13 +549,13 @@ class SettingsWindow(QWidget):
             )
             lbl = QLabel(text)
             lbl.setWordWrap(True)
-            lbl.setStyleSheet("color: palette(mid);")
+            lbl.setStyleSheet(qss.DIM_TEXT)
             v.addWidget(lbl)
             conflicts = backend.hotkey_conflicts() if hasattr(backend, "hotkey_conflicts") else []
             if conflicts:
                 hint = QLabel(t("settings_kwin_conflicts").format(keys=", ".join(conflicts)))
                 hint.setWordWrap(True)
-                hint.setStyleSheet("color: palette(mid);")
+                hint.setStyleSheet(qss.DIM_TEXT)
                 v.addWidget(hint)
             if hasattr(backend, "integration_state"):
                 state = backend.integration_state()
@@ -566,11 +569,11 @@ class SettingsWindow(QWidget):
                     status_key = "settings_kwin_persistent_off"
                 status = QLabel(t(status_key))
                 status.setWordWrap(True)
-                status.setStyleSheet("color: palette(mid);")
+                status.setStyleSheet(qss.DIM_TEXT)
                 v.addWidget(status)
                 persistent_hint = QLabel(t("settings_kwin_persistent_hint"))
                 persistent_hint.setWordWrap(True)
-                persistent_hint.setStyleSheet("color: palette(mid);")
+                persistent_hint.setStyleSheet(qss.DIM_TEXT)
                 v.addWidget(persistent_hint)
             btn = QPushButton(t("settings_kwin_reload"))
             btn.clicked.connect(self._reload_kwin)

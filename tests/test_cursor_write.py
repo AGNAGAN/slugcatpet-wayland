@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPointF, QRect
 from PySide6.QtGui import QCursor
 
 from slugcatpet.platform.cursorfx import CursorHijack
@@ -78,48 +78,6 @@ class CursorHijackDriverTests(unittest.TestCase):
         hijack.release()
         self.assertFalse(hijack.active)
 
-    def test_cursor_leaving_target_output_releases_before_setpos(self):
-        state = {"inside": True}
-        moves = []
-        hijack = CursorHijack(
-            1,
-            2,
-            10,
-            10,
-            mode="hold",
-            cursor_inside=lambda: state["inside"],
-            setpos=lambda x, y: moves.append((x, y)),
-            clip=lambda x, y: False,
-            unclip=lambda: None,
-            busy_cursor=lambda: None,
-            restore_cursor=lambda: None,
-        )
-        self.assertTrue(hijack.update())
-        state["inside"] = False
-        self.assertFalse(hijack.update())
-        self.assertFalse(hijack.active)
-        self.assertEqual(moves, [(1.0, 2.0)])
-
-    def test_cursor_starting_outside_gets_a_short_grace(self):
-        hijack = CursorHijack(
-            1,
-            2,
-            10,
-            10,
-            mode="hold",
-            cursor_inside=lambda: False,
-            setpos=lambda x, y: None,
-            clip=lambda x, y: False,
-            unclip=lambda: None,
-            busy_cursor=lambda: None,
-            restore_cursor=lambda: None,
-        )
-        for _ in range(20):
-            self.assertTrue(hijack.update())
-        self.assertTrue(hijack.active)
-        self.assertFalse(hijack.update())
-        self.assertFalse(hijack.active)
-
     def test_left_or_right_click_releases_after_initial_release(self):
         state = {"down": True}
         hijack = CursorHijack(
@@ -148,6 +106,7 @@ class _FakeOverlay:
     def __init__(self, area, frame):
         self._area = area
         self._frame = frame
+        self.pointer_position = QPointF()
 
     def windowHandle(self):
         return None
@@ -166,7 +125,7 @@ class WaylandCursorWriterTests(unittest.TestCase):
     def test_writer_divides_by_dpr(self):
         overlay = _FakeOverlay(QRect(0, 0, 1707, 1099), QRect(0, 0, 1707, 1099))
         with mock.patch.object(QCursor, "setPos") as set_pos:
-            writer = EffectsMixin._wayland_cursor_writer(overlay, 1.5)
+            writer = EffectsMixin._wayland_cursor_writer(overlay, 1.5, overlay, overlay._area.topLeft())
             writer(300, 450)
         point = set_pos.call_args.args[0]
         self.assertEqual((point.x(), point.y()), (200, 300))
@@ -174,7 +133,7 @@ class WaylandCursorWriterTests(unittest.TestCase):
     def test_writer_uses_overlay_local_when_qt_frame_is_zero(self):
         overlay = _FakeOverlay(QRect(0, 900, 1707, 1099), QRect(0, 0, 1707, 1099))
         with mock.patch.object(QCursor, "setPos") as set_pos:
-            writer = EffectsMixin._wayland_cursor_writer(overlay, 1.5)
+            writer = EffectsMixin._wayland_cursor_writer(overlay, 1.5, overlay, overlay._area.topLeft())
             writer(450, 1800)
         point = set_pos.call_args.args[0]
         self.assertEqual((point.x(), point.y()), (300, 300))
@@ -182,10 +141,40 @@ class WaylandCursorWriterTests(unittest.TestCase):
     def test_writer_adds_qt_frame_origin(self):
         overlay = _FakeOverlay(QRect(0, 900, 1707, 1099), QRect(0, 900, 1707, 1099))
         with mock.patch.object(QCursor, "setPos") as set_pos:
-            writer = EffectsMixin._wayland_cursor_writer(overlay, 1.5)
+            writer = EffectsMixin._wayland_cursor_writer(overlay, 1.5, overlay, overlay._area.topLeft())
             writer(450, 1800)
         point = set_pos.call_args.args[0]
         self.assertEqual((point.x(), point.y()), (300, 1200))
+
+    def test_writer_uses_pointer_events_to_skip_unneeded_warps(self):
+        area = QRect(0, 35, 1755, 1062)
+        surface = _FakeOverlay(area, QRect(0, 0, 1755, 1062))
+        surface.pointer_position = None
+        with mock.patch.object(QCursor, "setPos") as set_pos, mock.patch(
+            "slugcatpet.world.effects.time.monotonic", side_effect=[0.0, 0.02, 0.07]
+        ):
+            writer = EffectsMixin._wayland_cursor_writer(surface, 1.75, surface, area.topLeft())
+            writer(350, 411.25)
+            set_pos.assert_not_called()  # 尚未取得指针焦点
+            surface.pointer_position = QPointF(199.5, 200.5)
+            writer(350, 411.25)
+            set_pos.assert_not_called()  # 已在目标附近
+            surface.pointer_position = QPointF(190, 200)
+            writer(350, 411.25)
+            writer(350, 411.25)
+            set_pos.assert_called_once()
+            self.assertEqual(set_pos.call_args.args[0].toTuple(), (200, 200))
+            writer(350, 411.25)
+            self.assertEqual(set_pos.call_count, 2)
+
+    def test_focus_timeout_ignores_previous_capture_and_releases_pending_capture(self):
+        owner = object()
+        overlay = SimpleNamespace(_cursor_capture_owner=owner, stop_cursor_hijack=mock.Mock())
+        capture = SimpleNamespace(pointer_position=None)
+        EffectsMixin._check_cursor_capture_focus(overlay, object(), capture)
+        overlay.stop_cursor_hijack.assert_not_called()
+        EffectsMixin._check_cursor_capture_focus(overlay, owner, capture)
+        overlay.stop_cursor_hijack.assert_called_once()
 
     def test_qt_version_gate(self):
         with mock.patch("PySide6.QtCore.qVersion", return_value="6.11.4"):

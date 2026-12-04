@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from PySide6.QtCore import QPoint, QRect
+from PySide6.QtGui import QColor, QFont, QImage, QRegion
 
+from slugcatpet.platform.wayland.scene_layer import SceneLayer, scene_crop
+from slugcatpet.rendering.display_list import FrameRecorder
 from slugcatpet.ui.overlay import clamp_local, migrate_ui_coords
 
 
@@ -22,6 +27,51 @@ class _Host:
 
 
 class OverlayCoordTests(unittest.TestCase):
+    def test_scene_crop_aligns_origin_and_stops_at_output_edges(self):
+        bounds = QRect(0, 0, 1755, 1062)
+        contents = QRect(253, 901, 86, 120)
+        self.assertEqual(scene_crop(bounds, contents), QRect(120, 840, 360, 222))
+        self.assertTrue(scene_crop(bounds, contents).contains(contents))
+
+    def test_scene_crop_translates_without_scaling_twice(self):
+        geometry = QRect(120, 840, 120, 120)
+        image = QImage(210, 210, QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(1.75)
+        image.fill(0)
+        store = Mock()
+        store.paintDevice.return_value = image
+        layer = SimpleNamespace(
+            position=geometry.topLeft,
+            geometry=lambda: geometry,
+            size=geometry.size,
+            width=geometry.width,
+            height=geometry.height,
+            devicePixelRatio=image.devicePixelRatio,
+            _needs_full=True,
+            _buffer_layout=None,
+            _pending_damage=QRegion(),
+            _store=store,
+            _font=QFont(),
+            _draw=lambda painter: painter.fillRect(QRect(132, 852, 8, 8), QColor("red")),
+        )
+        SceneLayer._flush(layer)
+        self.assertEqual(image.pixelColor(21, 21), QColor("red"))
+        self.assertEqual(image.pixelColor(34, 34), QColor("red"))
+        self.assertEqual(image.pixelColor(35, 35).alpha(), 0)
+
+    def test_recorded_damage_leaves_gap_between_distant_objects(self):
+        painter = FrameRecorder()
+        try:
+            painter.fillRect(QRect(10, 20, 30, 40), QColor("red"))
+            painter.finish_group()
+            painter.fillRect(QRect(600, 20, 30, 40), QColor("red"))
+        finally:
+            painter.end()
+        region = painter.device_region()
+        self.assertTrue(region.contains(QPoint(10, 20)))
+        self.assertTrue(region.contains(QPoint(600, 20)))
+        self.assertFalse(region.contains(QPoint(300, 20)))
+
     def test_clamp_local_keeps_card_inside_overlay(self):
         host = _Host(1440, 900)
         self.assertEqual(clamp_local(host, QPoint(-20, -10), 300, 200), QPoint(0, 0))

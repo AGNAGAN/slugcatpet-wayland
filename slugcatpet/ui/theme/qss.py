@@ -73,14 +73,16 @@ _BTN_GHOST = (
     f"#btnGhost:hover{{background:{HOVER_TINT};}}"
 )
 
-# 下拉框字号（用 pt）
-_COMBO_FONT = "QComboBox{font-size:9pt;}"
+_SELECTION = f"selection-background-color:{BTN_HOVER};selection-color:{TEXT};"
+_EDIT_COLORS = _SELECTION + f"placeholder-text-color:{TEXT_HINT};"
+_COMBO_STYLE = f"QComboBox{{font-size:9pt;combobox-popup:0;{_SELECTION}}}"
+_COMBO_LIST = f"QComboBox QAbstractItemView{{background:{INPUT_BG};color:{TEXT};{_SELECTION}}}"
 
 MENU = (
     f"QMenu{{background:{BG_WINDOW};border:1px solid {BORDER};border-radius:6px;"
     f"color:{TEXT};font-size:12px;padding:4px;}}"
     "QMenu::item{padding:5px 18px;border-radius:4px;}"
-    f"QMenu::item:selected{{background:{BTN_HOVER};}}"
+    f"QMenu::item:selected{{background:{BTN_HOVER};color:{TEXT};}}"
     f"QMenu::item:disabled{{color:{TEXT_MENU_DISABLED};}}"
     f"QMenu::separator{{height:1px;background:{DIVIDER};margin:4px 6px;}}"
 )
@@ -107,16 +109,16 @@ def settings_window(check_icon_url: str) -> str:
         f"QCheckBox::indicator:hover{{border-color:{RADIO_BORDER_HOVER};}}"
         f"QCheckBox::indicator:checked{{border-color:{ACCENT};background:{ACCENT};"
         f"image:url({check_icon_url});}}"
-        f"QLineEdit{{background:{INPUT_BG};color:{TEXT};border:1px solid {BORDER};"
+        f"QLineEdit{{background:{INPUT_BG};color:{TEXT};{_EDIT_COLORS}border:1px solid {BORDER};"
         "border-radius:5px;padding:2px 6px;}"
         "QScrollArea{border:none;}" + SCROLLBAR + f"#rangeEnd{{color:{TEXT_DIM};font-size:11px;}}"
         f"#rangeValue{{color:{ACCENT};min-width:34px;}}"
         + SLIDER
         + f"QComboBox,QSpinBox{{background:{INPUT_BG};color:{TEXT};border:1px solid {BORDER};"
         "border-radius:5px;padding:2px 8px;}"
-        + _COMBO_FONT
-        + f"QComboBox QAbstractItemView{{background:{INPUT_BG};color:{TEXT};}}"
-        f"QRadioButton{{color:{TEXT};spacing:8px;}}"
+        + _COMBO_STYLE
+        + _COMBO_LIST
+        + f"QRadioButton{{color:{TEXT};spacing:8px;}}"
         "QRadioButton::indicator{width:16px;height:16px;border-radius:8px;"
         f"border:1px solid {RADIO_BORDER};background:{INPUT_BG};}}"
         f"QRadioButton::indicator:hover{{border-color:{RADIO_BORDER_HOVER};}}"
@@ -140,8 +142,10 @@ CARD = (
     "#cardNote QScrollBar:vertical{width:6px;background:transparent;margin:0;}"
     f"#cardNote QScrollBar::handle:vertical{{background:{BORDER};border-radius:3px;min-height:20px;}}"
     "#cardNote QScrollBar::add-line:vertical,#cardNote QScrollBar::sub-line:vertical{height:0;}"
-    "QLabel{background:transparent;}"
-    "QPushButton{font-size:12px;padding:6px 14px;border-radius:8px;}"
+    f"QLabel{{background:transparent;color:{TEXT};{_SELECTION}}}"
+    f"QPushButton{{background:{BTN_BG};color:{TEXT};border:1px solid {BORDER};"
+    "font-size:12px;padding:6px 14px;border-radius:8px;}"
+    f"QPushButton:enabled:hover{{background:{BTN_HOVER};}}"
     + _BTN_PRIMARY
     + _BTN_GHOST
     + f"#btnDanger{{background:{DANGER};color:{TEXT_ON_DANGER};font-weight:600;border:none;}}"
@@ -154,7 +158,8 @@ CARD = (
 )
 
 PEARL_EDITOR = (
-    CARD + f"QPlainTextEdit{{background:{INPUT_BG};color:{TEXT};border:1px solid {BORDER};border-radius:6px;"
+    CARD + f"QPlainTextEdit{{background:{INPUT_BG};color:{TEXT};{_EDIT_COLORS}"
+    f"border:1px solid {BORDER};border-radius:6px;"
     "padding:4px 6px;font-size:13px;}"
     + f"QCheckBox{{color:{TEXT};font-size:12px;spacing:8px;background:transparent;}}"
     + "QCheckBox::indicator{width:13px;height:13px;border-radius:3px;"
@@ -169,10 +174,11 @@ PEARL_EDITOR = (
 
 FORM = (
     f"QLineEdit,QComboBox{{background:{INPUT_BG};color:{TEXT};border:1px solid {BORDER};"
-    "border-radius:5px;padding:3px 6px;font-size:12px;}"
-    + _COMBO_FONT
-    + f"QComboBox QAbstractItemView{{background:{INPUT_BG};color:{TEXT};}}"
-    f"QCheckBox{{color:{TEXT};font-size:12px;background:transparent;}}"
+    f"border-radius:5px;padding:3px 6px;font-size:12px;{_SELECTION}}}"
+    + _COMBO_STYLE
+    + f"QLineEdit{{placeholder-text-color:{TEXT_HINT};}}"
+    + _COMBO_LIST
+    + f"QCheckBox{{color:{TEXT};font-size:12px;background:transparent;}}"
     f"#swatch{{border:1px solid {BORDER};border-radius:5px;min-width:56px;padding:3px;}}"
 )
 
@@ -335,7 +341,7 @@ TABBAR_ARROW = (
 
 RAIN_CARD = (
     f"#rainCard{{background:{BG_CARD};border:1px solid {BORDER};border-radius:10px;}}"
-    "QLabel{background:transparent;font-size:12px;}"
+    f"QLabel{{background:transparent;color:{TEXT};font-size:12px;}}"
     f"#rainHead{{color:{TEXT_SOFT};font-size:13px;font-weight:600;}}"
     f"#rainLabel{{color:{TEXT_DIM};}}"
     f"#rainPreview{{color:{TEXT_SOFT};}}"
@@ -345,7 +351,7 @@ RAIN_CARD = (
     f"QPushButton:checked{{background:{ACCENT_BTN};color:{TEXT_ON_ACCENT};border-color:{ACCENT_BTN};}}"
     f"QPushButton:checked:hover{{background:{ACCENT_BTN_HOVER};}}"
     "#rainChip{padding:4px 0;min-width:30px;}"
-    f"QLineEdit{{background:{INPUT_BG};color:{TEXT};border:1px solid {BORDER};"
+    f"QLineEdit{{background:{INPUT_BG};color:{TEXT};{_EDIT_COLORS}border:1px solid {BORDER};"
     "border-radius:5px;padding:3px 4px;font-size:12px;}"
     f'QLineEdit[bad="true"]{{border-color:{ERROR};}}'
     f"QCheckBox{{color:{TEXT_DIM};font-size:12px;background:transparent;}}"
@@ -363,9 +369,9 @@ TOAST = (
 MUSIC_EXTRA = (
     f"#nowPlaying{{color:{ACCENT};font-weight:bold;}}"
     f"QListWidget{{background:{INPUT_BG};border:1px solid {BORDER};border-radius:6px;"
-    f"color:{TEXT};padding:2px;outline:none;}}"
+    f"color:{TEXT};{_SELECTION}padding:2px;outline:none;}}"
     "QListWidget::item{padding:4px 6px;border-radius:4px;}"
-    f"QListWidget::item:selected{{background:{BTN_HOVER};}}"
+    f"QListWidget::item:selected{{background:{BTN_HOVER};color:{TEXT};}}"
     f"QListWidget::item:hover{{background:{HOVER_TINT};}}"
     "#transport{background:transparent;border:none;border-radius:15px;padding:0;}"
     f"#transport:hover{{background:{HOVER_TINT};}}"

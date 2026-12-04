@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, Qt
+import time
+
+from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
+
+_WARP_RETRY_S = 0.05
 
 
 class EffectsMixin:
+    _CAPTURE_FOCUS_TIMEOUT_MS = 200
+
     def add_spark(self, x, y, vx, vy, white=True, life=80):
         self.sparks.append([x, y, vx, vy, float(life), float(life), white])
 
@@ -21,7 +27,7 @@ class EffectsMixin:
             (self._area.y() + logical_y * self._scale) * dpr,
         )
 
-    def _wayland_cursor_writer(self, dpr, target=None, global_origin=None):
+    def _wayland_cursor_writer(self, dpr, surface, origin):
         """把内部物理坐标换回目标表面坐标，再交给 QCursor。
 
         Qt 6.12 的 Wayland 插件用 ``wp_pointer_warp_v1`` 实现 ``QCursor.setPos``，
@@ -34,87 +40,91 @@ class EffectsMixin:
         from PySide6.QtGui import QCursor
 
         scale = float(dpr) or 1.0
-        surface = target if target is not None else self
-        origin = global_origin if global_origin is not None else self._area.topLeft()
         width = max(1, int(surface.width()))
         height = max(1, int(surface.height()))
+        last_warp = None
+        last_warp_at = 0.0
 
         def move(x, y):
+            nonlocal last_warp, last_warp_at
             local_x = float(x) / scale - origin.x()
             local_y = float(y) / scale - origin.y()
-            local_x = min(max(local_x, 0.0), width - 1.0)
-            local_y = min(max(local_y, 0.0), height - 1.0)
+            local_x = round(min(max(local_x, 0.0), width - 1.0))
+            local_y = round(min(max(local_y, 0.0), height - 1.0))
+            current = surface.pointer_position
+            if current is None or (
+                abs(current.x() - local_x) <= 0.75 and abs(current.y() - local_y) <= 0.75
+            ):
+                last_warp = None
+                return
+            warp = (local_x, local_y, current)
+            now = time.monotonic()
+            # 同一轮可能补算多个物理 tick，给合成器留出回报上一次请求的时间。
+            if warp == last_warp and now - last_warp_at < _WARP_RETRY_S:
+                return
             handle = surface.windowHandle()
             frame = handle.frameGeometry() if handle is not None else surface.frameGeometry()
             frame_origin = frame.topLeft()
-            QCursor.setPos(
-                QPoint(
-                    round(local_x + frame_origin.x()),
-                    round(local_y + frame_origin.y()),
-                )
-            )
+            QCursor.setPos(frame_origin + QPoint(local_x, local_y))
+            last_warp, last_warp_at = warp, now
 
         return move
 
     def _wayland_busy_cursor(self, on):
-        """用应用级 override cursor 显示忙碌样式；只影响本应用表面。"""
+        """忙碌样式限定在本次捕获表面。"""
         on = bool(on)
         if on == bool(getattr(self, "_wayland_busy", False)):
             return on
-        from PySide6.QtWidgets import QApplication
-
-        try:
-            if on:
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            else:
-                QApplication.restoreOverrideCursor()
-        except Exception:
+        capture = self._cursor_capture_surface
+        if capture is None:
             return False
+        if on:
+            capture.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            capture.unsetCursor()
         self._wayland_busy = on
         return on
 
     def _begin_cursor_capture(self, token):
-        """显示临时全屏捕获面，取得 KWin 的指针焦点后启用指针写入。"""
+        """复用已拥有指针焦点的表面，或映射临时捕获窗口。"""
         if not getattr(self, "_wayland", False):
             return {}
+        capture = self if self.pointer_position is not None else self._show_cursor_capture()
+        if capture is None:
+            return None
         self._cursor_capture_owner = token
         self._cursor_capture = True
-        capture = None
-        show_capture = getattr(self, "_show_cursor_capture", None)
-        if callable(show_capture):
-            try:
-                capture = show_capture()
-            except Exception:
-                capture = None
-        dpr = self.devicePixelRatioF()
-        target = capture if capture is not None else self
-        if capture is not None:
-            get_rect = getattr(self, "overlay_rect", None)
-            origin = get_rect().topLeft() if callable(get_rect) else self._area.topLeft()
+        self._cursor_capture_surface = capture
+        if capture is self:
+            self.refresh_input_region(force=True)
         else:
-            origin = self._area.topLeft()
+            QTimer.singleShot(
+                self._CAPTURE_FOCUS_TIMEOUT_MS, self, lambda: self._check_cursor_capture_focus(token, capture)
+            )
         return {
             "clip": lambda x, y: False,
             "unclip": lambda: None,
-            "setpos": self._wayland_cursor_writer(dpr, target, origin),
+            "setpos": self._wayland_cursor_writer(
+                self.devicePixelRatioF(), capture, self.overlay_rect().topLeft()
+            ),
             "busy_cursor": lambda: self._wayland_busy_cursor(True),
             "restore_cursor": lambda: self._wayland_busy_cursor(False),
-            "cursor_inside": self._cursor_inside_overlay,
         }
 
-    def _cursor_inside_overlay(self):
-        """指针是否仍在目标输出内；桥不可用时不要误判为逃逸。"""
-        get = getattr(self._backend, "cursor_global", None)
-        pos = get() if callable(get) else None
-        if pos is None:
-            return True
-        return self.overlay_rect().contains(QPoint(int(pos[0]), int(pos[1])))
+    def _check_cursor_capture_focus(self, token, capture):
+        if self._cursor_capture_owner is token and capture.pointer_position is None:
+            self.stop_cursor_hijack()
 
     def _cursor_hijack_released(self, token):
         if getattr(self, "_cursor_capture_owner", None) is not token:
             return
         self._cursor_capture_owner = None
         self._cursor_capture = False
+        capture = self._cursor_capture_surface
+        self._cursor_capture_surface = None
+        if capture is self:
+            self.refresh_input_region(force=True)
+            return
         hide_capture = getattr(self, "_hide_cursor_capture", None)
         if callable(hide_capture):
             try:
@@ -136,6 +146,8 @@ class EffectsMixin:
         kw = {} if lock_ticks is None else {"lock_ticks": lock_ticks}
         token = object()
         callbacks = self._begin_cursor_capture(token)
+        if callbacks is None:
+            return None
         try:
             self.cursor_hijack = CursorHijack(
                 dev_x,
@@ -166,6 +178,8 @@ class EffectsMixin:
         dev_x, dev_y = self._cursor_to_device(logical_x, logical_y)
         token = object()
         callbacks = self._begin_cursor_capture(token)
+        if callbacks is None:
+            return None
         try:
             self.cursor_hijack = CursorHijack(
                 dev_x,

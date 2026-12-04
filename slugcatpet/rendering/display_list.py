@@ -112,6 +112,7 @@ class FrameRecorder(QPainter):
             QPainter.setFont(self, font)  # 与窗口 painter 初始字体一致，不入列表
         self.ops = []
         self._b = None  # 已映射到设备坐标的范围（未含 AA 外扩）
+        self._region = QRegion()
         self._sb = None  # 静态内容的范围，不算进每帧的刷新范围
         self._static = 0
         self._everything = False
@@ -143,12 +144,17 @@ class FrameRecorder(QPainter):
             return QRect()
         return self._sb.adjusted(-_AA, -_AA, _AA, _AA).toAlignedRect()
 
-    def device_rect(self) -> QRect:
+    def finish_group(self) -> None:
+        """合并当前对象的绘制范围，保留相距较远的对象之间的空白。"""
+        if self._b is not None:
+            self._region += self._b.adjusted(-_AA, -_AA, _AA, _AA).toAlignedRect()
+            self._b = None
+
+    def device_region(self) -> QRegion:
         if self._everything:
-            return _EVERYTHING.toAlignedRect()
-        if self._b is None:
-            return QRect()
-        return self._b.adjusted(-_AA, -_AA, _AA, _AA).toAlignedRect()
+            return QRegion(_EVERYTHING.toAlignedRect())
+        self.finish_group()
+        return self._region
 
     # 热路径：blit() 的 drawPixmap(QPointF, QPixmap)
     def drawPixmap(self, *a, _m=QPainter.drawPixmap):

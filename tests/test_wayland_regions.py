@@ -91,6 +91,26 @@ class RegionTests(unittest.TestCase):
         handle.setMask.assert_called_once_with(QRegion(0, 0, 100, 100))
         handle.requestUpdate.assert_called_once_with()
 
+    def test_moving_input_region_can_share_pending_parent_paint(self):
+        handle = Mock()
+        region = QRegion(0, 0, 100, 100)
+        with patch("slugcatpet.platform.wayland.input._window_handle", return_value=handle):
+            self.assertTrue(set_input_region(Mock(), region, commit=False))
+        handle.setMask.assert_called_once_with(region)
+        handle.requestUpdate.assert_not_called()
+
+    def test_reuse_commits_input_with_empty_damage(self):
+        from PySide6.QtWidgets import QWidget
+
+        handle = Mock()
+        widget = Mock(spec=QWidget)
+        region = QRegion(0, 0, 100, 100)
+        with patch("slugcatpet.platform.wayland.input._window_handle", return_value=handle):
+            self.assertTrue(set_input_region(widget, region, reuse_buffer=True))
+        handle.setMask.assert_called_once_with(region)
+        widget.backingStore.return_value.flush.assert_called_once_with(QRegion(), handle)
+        handle.requestUpdate.assert_not_called()
+
     def test_empty_input_region_becomes_outside_1x1(self):
         handle = Mock()
         handle.width.return_value = 640
