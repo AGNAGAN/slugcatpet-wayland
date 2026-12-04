@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
     QRect,
+    QSize,
     QPoint,
     QPointF,
     Signal,
@@ -29,6 +30,7 @@ from .platform import vsync
 from .platform.backend import CURSOR_CAPTURE_TITLE, OVERLAY_TITLE, create_backend
 from .platform.wayland import is_wayland
 from .platform.wayland.regions import interaction_region
+from .platform.wayland.scene_layer import SceneLayer, scene_crop
 from .rendering.primitives import blit
 from .petunit import PetUnit
 from .brain.social import Social
@@ -65,15 +67,17 @@ def _below_taskbar(area: QRect, geo: QRect) -> int:
     return max(0, (geo.y() + geo.height()) - (area.y() + area.height()))
 
 
-def compute_geometry(area: QRect, geo: QRect, canvas_scale: int) -> dict:
+def compute_geometry(area: QRect, geo: QRect, canvas_scale: int, *, wayland=False) -> dict:
     s = canvas_scale or 1
-    inset_dev = _below_taskbar(area, geo) or int(round(GROUND_INSET * s))
+    inset = _below_taskbar(area, geo)
+    if not wayland and not inset:
+        inset = int(round(GROUND_INSET * s))
     return {
         "WL": area.width() / s,
         "HL": area.height() / s,
-        "ground_inset": inset_dev,
+        "ground_inset": inset,
         "win_w": area.width(),
-        "win_h": area.height() + inset_dev,
+        "win_h": area.height() + inset,
     }
 
 
@@ -84,23 +88,42 @@ class CursorCaptureWindow(QWidget):
     """抢光标时临时获取指针焦点的透明表面。
 
     Wayland 没有“只接收指针、不接受键盘焦点”的顶层窗口标志，KWin 仍会短暂
-    激活新表面；KWin 脚本会把键盘焦点还给激活前的窗口。左/右键按下时只发出
-    ``clicked`` 并吞掉事件，由主窗口结束劫持。
+    激活新表面；KWin 脚本会把键盘焦点还给激活前的窗口。按键或滚轮由主窗口
+    处理为释放请求。
     """
 
     clicked = Signal()
     pointer_left = Signal()
 
+    def __init__(self):
+        super().__init__()
+        self.pointer_position = None
+        self.setMouseTracking(True)
+
+    def enterEvent(self, ev):
+        self.pointer_position = ev.position()
+        super().enterEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        self.pointer_position = ev.position()
+        ev.accept()
+
     def mousePressEvent(self, ev):
-        if ev.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
-            ev.accept()
-            self.clicked.emit()
-            return
-        super().mousePressEvent(ev)
+        ev.accept()
+        self.clicked.emit()
+
+    def wheelEvent(self, ev):
+        ev.accept()
+        self.clicked.emit()
 
     def leaveEvent(self, ev):
+        self.pointer_position = None
         self.pointer_left.emit()
         super().leaveEvent(ev)
+
+    def hideEvent(self, ev):
+        self.pointer_position = None
+        super().hideEvent(ev)
 
 
 def _clamp_to_bounds(o, WL, HL, min_rad=0.0):
@@ -131,13 +154,22 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         geometry_changed = getattr(self._backend, "overlay_geometry_changed", None)
         if geometry_changed is not None:
             geometry_changed.connect(self._on_backend_overlay_geometry)
+        self._kwin_workspace = None
+        workspace_changed = getattr(self._backend, "workspace_changed", None)
+        if workspace_changed is not None:
+            workspace_changed.connect(self._on_backend_workspace)
         self._backend_attached = False
         self._last_local_pointer: tuple[float, float] | None = None
         self._last_input_region = None
         self._last_input_ns = 0
+        self._root_buffer = None
+        self._scene_layer = None
+        self._layer_shown = None
         self._cursor_capture = False
         self._cursor_capture_owner = None
+        self._cursor_capture_surface = None
         self._cursor_capture_window = None
+        self.pointer_position = None
         self._wayland_busy = False
         self._seed = self._params.get("seed")
         self.atlas = AtlasSet()
@@ -165,7 +197,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         screen = self._desired_screen()
         area = screen.availableGeometry() if screen is not None else QRect()
         geo = screen.geometry() if screen is not None else QRect()
-        geom = compute_geometry(area, geo, s)
+        geom = compute_geometry(area, geo, s, wayland=self._wayland)
         self._area = area  # 不含下延带
         self._geo = geo
         self._scale = s
@@ -174,13 +206,15 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         self._WL = geom["WL"]
         self._HL = geom["HL"]  # 地板线=工作区底边，下延后不变
         self._ground_inset = geom["ground_inset"] / s if s else 0.0
-        self.resize(geom["win_w"], geom["win_h"])
+        self._overlay_size = QSize(geom["win_w"], geom["win_h"])
         if self._wayland:
+            self.setFixedSize(self._overlay_size)
             # Wayland 客户端不能自己设置全局位置；先绑定目标输出，位置交给 KWin。
             # 必须在 show() 前绑定，否则窗口会沿用旧输出的 DPR。
             if screen is not None:
                 self.setScreen(screen)
         else:
+            self.resize(self._overlay_size)
             self.move(area.x(), area.y())
 
         self.world_tick = 0  # 物理 tick 计数
@@ -278,7 +312,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         self.cfg_max_pets = _clamp_pets(self._params.get("max_pets", DEFAULT_MAX_PETS))
         mode = self._params.get("fullscreen_mode", "hide")
         self.cfg_fullscreen_mode = mode if mode in ("hide", "sink") else "hide"
-        self._pacer = FramePacer(self.display_hz())
+        self._pacer = FramePacer(self._auto_rate_limit())
         self._paint_ns = 0  # 上次 paintEvent 耗时，并入下一帧统计
         self._calc_intervals()
         self.pets = []
@@ -385,7 +419,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
 
     def overlay_rect(self) -> QRect:
         """overlay 在合成器逻辑坐标中的全局矩形（含地板下延带）。"""
-        return QRect(self._area.x(), self._area.y(), self.width(), self.height())
+        return QRect(self._area.topLeft(), self._overlay_size)
 
     def _desired_screen(self):
         """按持久化输出名选屏；空或找不到时回退主屏。"""
@@ -430,6 +464,12 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
     def _on_backend_overlay_geometry(self, *_args) -> None:
         self._sync_native_screen()
 
+    def _on_backend_workspace(self, name: str, area: QRect, geo: QRect) -> None:
+        if self._shutting_down or name != self._output_name():
+            return
+        self._kwin_workspace = (name, area, geo)
+        self.apply_workspace(area, geo)
+
     def _sync_native_screen(self) -> None:
         """把 Qt 的窗口输出重新绑定到持久化目标输出。
 
@@ -447,6 +487,9 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         current = handle.screen()
         if current is not None and current.name() == scr.name():
             return
+        self._stop_scene_layer()
+        self.stop_cursor_hijack()
+        self.pointer_position = None
         try:
             handle.setScreen(scr)
             self.setScreen(scr)
@@ -499,9 +542,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         handle = win.windowHandle()
         if handle is not None:
             handle.setScreen(scr)
-            from .platform.wayland.input import set_input_region
-
-            set_input_region(win, QRegion(0, 0, max(1, win.width()), max(1, win.height())))
+        # 捕获窗的默认输入区域已覆盖整张表面，重复设置 mask 会触发额外的透明缓冲刷新。
         return win
 
     def _hide_cursor_capture(self) -> None:
@@ -604,7 +645,10 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
     def _build_input_region(self) -> QRegion:
         active_grab = any(pet.behavior is not None and pet.behavior.grab.active for pet in self.pets)
         modal_card = any(w.isVisible() for w in self._overlay_cards)
-        full = self.debug or self._place_mode or self._drag is not None or active_grab or modal_card
+        full = (
+            self.debug or self._place_mode or self._drag is not None or active_grab or modal_card
+            or self._cursor_capture_surface is self
+        )
         return interaction_region(
             self.pets,
             list(self._items()),
@@ -615,8 +659,8 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
             full=full,
         )
 
-    def refresh_input_region(self, *, force: bool = False) -> None:
-        """重算并提交 Wayland 输入区域；非 Wayland 会话下什么都不做。"""
+    def refresh_input_region(self, *, force: bool = False, commit: bool = True) -> None:
+        """重算 Wayland 输入区域，需要时单独提交。"""
         if not self._wayland or self._shutting_down:
             return
         handle = self.windowHandle()
@@ -630,7 +674,10 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         if not force and region == self._last_input_region:
             return
         self._last_input_region = QRegion(region)
-        self._backend.set_input_region(self, region)
+        reuse_buffer = commit and handle.isExposed() and self._root_buffer == (
+            handle.winId(), self.size(), self.devicePixelRatioF()
+        )
+        self._backend.set_input_region(self, region, commit=commit, reuse_buffer=reuse_buffer)
 
     def _update_passthrough(self):
         if self._wayland:
@@ -664,6 +711,10 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self._wayland:
+            handle = self.windowHandle()
+            if handle is not None:
+                handle.installEventFilter(self)
         if not self._backend_attached:
             # 后端不可用时保留 False，下次 show 还能重试（例如 KWin 刚启动）。
             self._backend_attached = bool(self._backend.attach_overlay(self))
@@ -671,21 +722,47 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         self.refresh_input_region(force=True)
 
     def hideEvent(self, e):
-        self._hide_cursor_capture()
+        self._root_buffer = None
+        self.pointer_position = None
+        self._stop_scene_layer(redraw=False)
+        self.stop_cursor_hijack()
         super().hideEvent(e)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._root_buffer = None
+        self._stop_scene_layer()
         self._last_input_region = None
         if self._wayland and self.isVisible():
             self._reflow_overlay_cards()
             self.refresh_input_region(force=True)
+
+    def eventFilter(self, watched, event):
+        if watched is self.windowHandle():
+            kind = event.type()
+            if kind in (QEvent.Type.Enter, QEvent.Type.MouseMove):
+                position = event.position()
+                self.pointer_position = position if self.rect().contains(position.toPoint()) else None
+                if self.pointer_position is None and self._cursor_capture_surface is self:
+                    self.stop_cursor_hijack()
+            elif kind == QEvent.Type.Leave:
+                self.pointer_position = None
+                if self._cursor_capture_surface is self:
+                    self.stop_cursor_hijack()
+            elif self._cursor_capture_surface is self and kind in (
+                QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel
+            ):
+                self.stop_cursor_hijack()
+                return True
+        return super().eventFilter(watched, event)
 
     _PHYS_DT = 1.0 / 40.0
     _MAX_DT = 0.1  # 一帧最多补 4 个 tick，防时间螺旋
     _INT_SLOW = 66  # ms，省电时没动静的帧间隔
     _INT_WATCHDOG = 250  # ms，vblank 停了（熄屏、驱动重置）时的兜底间隔
     _FPS_FALLBACK = 60.0
+    # 全屏透明表面的提交还会唤醒 KWin，节能模式下让普通动画跟雨层使用同一帧率上限。
+    _WAYLAND_POWER_SAVE_FPS = 30.0
     _ACTIVE_HOLD_MS = 300  # 防快慢档来回切
     _MOTION_STILL = 1.2
 
@@ -736,7 +813,8 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
             self._update_passthrough()
             return
         t0 = self._clock.nsecsElapsed()
-        self._update_passthrough()
+        if not self._wayland:
+            self._update_passthrough()
         self._advance(min(dt, self._MAX_DT))
         region = self._update_region()
         self._pace(dt, t0)
@@ -749,6 +827,12 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         elif now_ms < self._active_until:
             active = True
         self._set_mode(active or not self.cfg_power_save, self._ambient_kind())
+        layered = self._wayland and self._present_scene_layer()
+        parent_paints = not layered and (region is None or not region.isEmpty())
+        if self._wayland:
+            self.refresh_input_region(commit=not parent_paints)
+        if not parent_paints:
+            return
         if region is None:
             self.update()
         else:
@@ -864,6 +948,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
 
     def freeze(self, reason):
         self._freeze.add(reason)
+        self._stop_scene_layer(redraw=reason != "env")
         self._set_mode(False)
         if reason == "env" and not self._catless:
             self._env_rain.start()
@@ -879,7 +964,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         if self._shutting_down:
             return
         if reason == "env":
-            self._pacer.reset(self.display_hz())  # 全屏程序退了，它造成的降档不算数
+            self._pacer.reset(self._auto_rate_limit())  # 全屏程序退了，它造成的降档不算数
             self._calc_intervals()
             if self._shelter_timer.isActive():  # 先取好遮挡再出画面
                 self._poll_shelters()
@@ -939,7 +1024,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
             self._vsync.stop()
         QCoreApplication.removePostedEvents(self, QEvent.Type.Paint)
         self.setUpdatesEnabled(False)
-        self._hide_cursor_capture()
+        self.stop_cursor_hijack()
         self.hide()
         self._dispose_cursor_capture()
         self._backend.shutdown()
@@ -950,14 +1035,22 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         return hz if hz > 1.0 else self._FPS_FALLBACK
 
     def auto_fps(self):
-        """自动帧率当前档：刷新率或其整数分频。"""
+        """自动帧率当前档。"""
         return self._pacer.rate
+
+    def _auto_rate_limit(self, hz=None):
+        if hz is None:
+            hz = self.display_hz()
+        if self._wayland and self.cfg_power_save:
+            return min(hz, self._WAYLAND_POWER_SAVE_FPS)
+        return hz
 
     def _calc_intervals(self):
         """活跃 / 发呆两档帧间隔（ms）与 vblank 分频；固定帧率取最接近的整数分频。"""
         hz = self.display_hz()
-        if hz != self._pacer.hz:
-            self._pacer.reset(hz)
+        limit = self._auto_rate_limit(hz)
+        if limit != self._pacer.hz:
+            self._pacer.reset(limit)
         rate = self.cfg_fps
         if rate == "auto":
             rate = self._pacer.rate
@@ -992,6 +1085,10 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
             except (RuntimeError, TypeError):
                 pass
         self._screen = scr
+        if self._wayland:
+            self._stop_scene_layer()
+            self.stop_cursor_hijack()
+            self.pointer_position = None
         if scr is not None:
             try:
                 scr.refreshRateChanged.connect(self._watch_screen)
@@ -1017,7 +1114,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
     def set_fps(self, mode):
         self.cfg_fps = self._params["fps"] = mode
         if mode == "auto":
-            self._pacer.reset(self.display_hz())
+            self._pacer.reset(self._auto_rate_limit())
         self._restart_timer()
 
     def set_power_save(self, on):
@@ -1068,7 +1165,14 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
     def apply_workspace(self, area, geo):
         if self._shutting_down:
             return
-        geom = compute_geometry(area, geo, self._scale)
+        if self._kwin_workspace is not None and self._kwin_workspace[0] == self._output_name():
+            _, area, geo = self._kwin_workspace
+        if area == self._area and geo == self._geo:
+            self._sync_backend_geometry()  # 布局相同的输出也需要更新 KWin 的目标输出名。
+            return
+        geom = compute_geometry(area, geo, self._scale, wayland=self._wayland)
+        if self._wayland:
+            self.stop_cursor_hijack()
         self._calc_intervals()
         self.world_version += 1
         self.geometry_version += 1
@@ -1078,12 +1182,12 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         self._WL = geom["WL"]
         self._HL = self._floor_target = self._calc_floor()
         self._ground_inset = geom["ground_inset"] / self._scale if self._scale else 0.0
-        self.resize(geom["win_w"], geom["win_h"])
+        # Qt 可能仍在处理旧的 Wayland configure，窗口当前尺寸不能作为下一次请求。
+        self._overlay_size = QSize(geom["win_w"], geom["win_h"])
         if self._wayland:
-            scr = QGuiApplication.screenAt(area.center())
-            if scr is not None:
-                self.setScreen(scr)
+            self.setFixedSize(self._overlay_size)
         else:
+            self.resize(self._overlay_size)
             self.move(area.x(), area.y())
         self._items_floor_shift(old_hl, self._HL)
         self._reground(geom["WL"], self._HL)
@@ -1092,9 +1196,6 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         self.update()
         if self._wayland:
             self._sync_backend_geometry()
-            win = getattr(self, "_cursor_capture_window", None)
-            if win is not None and win.isVisible():
-                self._show_cursor_capture()
             self.refresh_input_region(force=True)
 
     def set_fullscreen_mode(self, mode):
@@ -1281,7 +1382,7 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         if self.env_hidden:
             return
         s = self._scale or 1
-        if self._wayland and self._backend.supports_shelters:
+        if self._wayland:
             rects = self._backend.window_rects()
         else:
             from .platform import shelters
@@ -1762,17 +1863,22 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         self._draw_fx_under(p)
         self._draw_items_behind(p)
 
-        self._draw_click_pads(p)
+        if not self._wayland:
+            self._draw_click_pads(p)
+        p.finish_group()
         order = self.social.carry.draw_order(self.pets)
         for pet in order:
             fx = pet.behavior.exclusive_fx() if pet.behavior is not None else None
             if fx is not None:
                 fx.draw_under(p, self._ts)
             pet.gfx.draw_sprites(p, pet.atlas, timeStacker=self._ts)
+            p.finish_group()
 
         self._draw_items(p, "mid")
+        p.finish_group()
         for pet in order:
             pet.gfx._draw_hand_grips(p, pet.atlas, self._ts)
+            p.finish_group()
 
         self._draw_items(p, "front")
 
@@ -1849,34 +1955,111 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         finally:
             r.end()
         self._ops = r.ops
-        scene = r.device_rect()
+        scene = r.device_region()
         static, sig = r.static_rect(), self._static_sig()
         if sig != self._static_last[0]:
             scene = scene.united(static).united(self._static_last[1])  # 静态内容变了，新旧位置都刷
         self._static_last = (sig, static)
         self._scene_painted = scene
+        self._scene_contents = scene.united(static).intersected(self.rect())
         self._painted = scene.united(self._ambient_frame())
         self._ops_key = (self._frame_no, self._ts)
 
-    def paintEvent(self, _):
+    def _scene_layer_fits(self):
+        if not self._ambient_shown.isEmpty() or self._scene_contents.isEmpty():
+            return False
+        # Wayland 子表面在父窗口的 QWidget 之上。重叠时沿用原绘制顺序。
+        return not any(
+            isinstance(child, QWidget) and not child.isWindow() and child.isVisible()
+            and self._scene_contents.intersects(child.geometry())
+            for child in self.children()
+        )
+
+    def _present_scene_layer(self):
+        handle = self.windowHandle()
+        if (
+            not self.cfg_power_save or not self._backend.supports_geometry or handle is None
+            or not self._scene_layer_fits()
+        ):
+            self._stop_scene_layer()
+            return False
+        layer = self._scene_layer
+        contents = self._scene_contents.boundingRect()
+        if layer is not None and layer.isVisible() and layer.geometry().contains(contents):
+            crop = layer.geometry()
+        else:
+            crop = scene_crop(self.rect(), contents)
+        if crop.width() * crop.height() * 3 >= self.width() * self.height() * 2:
+            self._stop_scene_layer()
+            return False
+        if layer is None or layer.parent() is not handle:
+            self._stop_scene_layer()
+            layer = self._scene_layer = SceneLayer(handle, self._paint_scene)
+        if layer.geometry() != crop:
+            layer.setGeometry(crop)
+        if not layer.isVisible():
+            layer.show()
+        damage = self._painted if self._layer_shown is None else self._painted.united(self._layer_shown)
+        t0 = self._clock.nsecsElapsed()
+        if not layer.present(damage, self.font()):
+            if self._layer_shown is not None:
+                self._layer_shown = None
+                self.update(layer.geometry())
+            return False
+        self._paint_ns += self._clock.nsecsElapsed() - t0
+        if self._layer_shown is None:
+            if self._shown is None:
+                self.update()
+            elif not self._shown.isEmpty():
+                self.update(self._shown)
+            self._shown = QRegion()
+        self._layer_shown = self._scene_painted
+        return True
+
+    def _stop_scene_layer(self, *, redraw=True):
+        layer = self._scene_layer
+        if layer is None:
+            return
+        if layer.isVisible():
+            layer.hide()
+        if self._layer_shown is not None:
+            self._layer_shown = None
+            if redraw and not self._shutting_down:
+                self.update(layer.geometry())
+
+    def _paint_scene(self, p):
+        ops, k = self._ops, self._ops_split
+        replay(p, ops[:k])
+        self._snow.draw(p, self._WL, self._HL, self._scale)
+        p.save()
+        p.setTransform(QTransform.fromScale(self._scale, self._scale))  # 雨定格不动，不跟着震
+        self.rain.draw(p, self._scale, self._scene_painted.boundingRect())
+        p.restore()
+        replay(p, ops[k:])
+
+    def paintEvent(self, event):
         if self._shutting_down:
             return
         t0 = self._clock.nsecsElapsed()
         if self._ops_key != (self._frame_no, self._ts):
             self._record()  # 非 tick 触发（render()/expose/状态直改）
+        if self._wayland:
+            handle = self.windowHandle()
+            if handle is not None and handle.isExposed():
+                self._root_buffer = (handle.winId(), self.size(), self.devicePixelRatioF())
+        if self._layer_shown is not None:
+            if self._scene_layer_fits():
+                return
+            self._stop_scene_layer()
         p = QPainter(self)
         try:
-            ops, k = self._ops, self._ops_split
-            replay(p, ops[:k])
-            self._snow.draw(p, self._WL, self._HL, self._scale)
-            p.save()
-            p.setTransform(QTransform.fromScale(self._scale, self._scale))  # 雨定格不动，不跟着震
-            self.rain.draw(p, self._scale, self._scene_painted)
-            p.restore()
-            replay(p, ops[k:])
+            self._paint_scene(p)
         finally:
             p.end()
-        self._shown = self._scene_painted  # 雪、雨的旧范围由 _ambient_frame 管
+        # 子控件触发的局部 paint 只替换已刷新的区域，其余位置仍可能留着上一帧。
+        dirty = event.region()
+        current = self._scene_painted.intersected(dirty)
+        self._shown = current if self._shown is None else self._shown.subtracted(dirty).united(current)
         self._paint_ns += self._clock.nsecsElapsed() - t0
 
     def _modal_card_blocks(self, local_pos) -> bool:

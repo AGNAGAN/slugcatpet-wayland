@@ -40,7 +40,7 @@ class DesktopBackend:
     def configure_overlay(self, screen_name: str, rect: QRect) -> None:
         """更新目标输出和 overlay 全局矩形（逻辑坐标）。"""
 
-    def set_input_region(self, window: QWidget, region: QRegion) -> bool:
+    def set_input_region(self, window: QWidget, region: QRegion, *, commit=True, reuse_buffer=False) -> bool:
         return False
 
     def cursor_global(self) -> tuple[int, int] | None:
@@ -126,7 +126,7 @@ class Win32Backend(DesktopBackend):
             if self._window.size() != rect.size():
                 self._window.resize(rect.size())
 
-    def set_input_region(self, window: QWidget, region: QRegion) -> bool:
+    def set_input_region(self, window: QWidget, region: QRegion, *, commit=True, reuse_buffer=False) -> bool:
         try:
             from ..control.mouse import set_passthrough
 

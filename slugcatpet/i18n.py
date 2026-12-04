@@ -372,7 +372,7 @@ _STR = {
     },
     "settings_fps": {"zh": "帧率", "en": "Frame rate"},
     "settings_fps_auto": {"zh": "自动（{hz} FPS）", "en": "Auto ({hz} FPS)"},
-    "settings_power_save": {"zh": "没动静时降低帧率", "en": "Lower frame rate when idle"},
+    "settings_power_save": {"zh": "节能帧率", "en": "Power-saving frame rate"},
     "settings_autostart": {"zh": "开机自动启动", "en": "Launch at startup"},
     "settings_kwin_section": {"zh": "Wayland / KWin", "en": "Wayland / KWin"},
     "settings_kwin_connected": {

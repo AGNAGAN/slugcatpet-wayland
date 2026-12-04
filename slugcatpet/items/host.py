@@ -205,17 +205,20 @@ class ItemHost:
         return True
 
     def _begin_place_capture(self):
-        """进入放置模式，grabMouse 防点击被覆盖窗截走。"""
+        """放置模式在整个覆盖层内接收点击。"""
         hk = getattr(self, "_hotkey_filter", None)
         if hk is not None:
             hk.register(HK_PLACE_ESC, 0, VK_ESCAPE)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        if self._wayland:
+            self.refresh_input_region(force=True)
+            return
         if not self._hwnd:
             self._hwnd = int(self.winId())
         from ..control.mouse import set_passthrough
 
         set_passthrough(self._hwnd, False)
         self._passthrough = False
-        self.setCursor(Qt.CursorShape.CrossCursor)
         self.grabMouse()
 
     def _exit_place_mode(self):
@@ -227,8 +230,11 @@ class ItemHost:
         hk = getattr(self, "_hotkey_filter", None)
         if hk is not None:
             hk.unregister(HK_PLACE_ESC)
-        self.releaseMouse()
         self.unsetCursor()
+        if self._wayland:
+            self.refresh_input_region(force=True)
+            return
+        self.releaseMouse()
         self._passthrough = None
 
     def _place_click(self, lx, ly):
@@ -476,8 +482,9 @@ class ItemHost:
         p.restore()
 
     def _draw_place_hint(self, p):
-        s = self._scale
-        p.fillRect(QRectF(0.0, 0.0, self.width() / s, self.height() / s), QColor(*CLICK_CATCHER))
+        if not self._wayland:
+            s = self._scale
+            p.fillRect(QRectF(0.0, 0.0, self.width() / s, self.height() / s), QColor(*CLICK_CATCHER))
         self._draw_place_banner(p)
         if self._place_kind == "remove":
             self._draw_remove_hint(p)
