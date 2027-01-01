@@ -336,6 +336,8 @@ KDE Wayland 下，全局热键走独立的 KWin 脚本 `slugcatpet-hotkeys`；�
 贴在尾巴上的东西用各段的位置和半径现算（见 `accessories/tail_specks` 的 `spine_at`），段数、粗细随皮肤变也贴得上。
 物品各层都只画到地面线（`items/host.py` 的 `_draw_kinds`），窗口下延盖住任务栏时地面以下的部分不露出来；猫的腿同理。
 
+Wayland 的提交路径（`platform/wayland/scene_layer.py`，PR #1 引入）：节能模式 + KWin 脚本就绪时，桌宠动画由覆盖层下一个按内容裁剪的子表面（`SceneLayer`）单独提交，主窗口只提交鼠标命中区域，两者同帧合并提交（`refresh_input_region(commit=False)` 后随父窗口绘制一起 commit），避免整窗透明表面每帧唤醒合成器。天气效果或动画与面板重叠、子表面盖不住内容时退回主窗口整窗绘制。节能模式下 Wayland 自动帧率上限 30 FPS（`PetWindow._WAYLAND_POWER_SAVE_FPS`）。`QWindow.setMask()` 只发 `wl_surface.set_input_region`，必须再 commit 一次区域才生效：已有 backing buffer 时用空 damage flush，首次映射用 `requestUpdate()`（见 `ai-docs/PHASE0_RESULTS.md` 3.3）。
+
 ### 喵
 
 `meow/`，照 Push to Meow 的按键喵，由 `MeowService`（`window._meow`）管：

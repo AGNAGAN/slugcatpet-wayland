@@ -1,6 +1,6 @@
 # 原生 Wayland 迁移剩余工作
 
-- 日期：2026-10-25（2026-11-17 更新 v1.3.4 合并状态）
+- 日期：2026-10-25（2026-11-17 更新 v1.3.4 合并状态；2027-01-01 更新 PR #1 合并状态）
 - 依据：`PHASE0_RESULTS.md`、`PHASE1_RESULTS.md`、`PHASE2_RESULTS.md`、`PHASE3_RESULTS.md`、`PHASE4_RESULTS.md`、`PHASE5_CURSOR_WRITE.md`、`PHASE5_PACKAGING.md`、`verification/logs/v1.3.4-final-checks.md` 与当前代码审计
 - 用途：记录 Phase 0–4 之后仍未完成的工作，作为 Phase 5 及后续功能的执行清单
 - 结论：**Phase 0–4 已完成；Phase 5 的 Wayland/KWin 光标写入、焦点保持、左/右键解除、多输出逃逸、Linux 打包、KWin 脚本持久安装/启用、desktop/图标、Linux CI 和 README 已完成。Rain World 配乐选择性导入、上游 v1.3.1–v1.3.4 合并、Lizard Pet 和自定义全局热键已实现。剩余最终验收（Lizard Pet 视觉/首次启动、注销登录、真实猫行为、Rain World 全屏、配乐导入 UI）和 Windows 完整行为回归。**
@@ -86,6 +86,7 @@
   - `metadata.json` 补上 `KPackageStructure: KWin/Script`
   - 运行时插件改名 `slugcatpet-runtime`，避免停用持久插件时被 KWin 连带卸载
 - [x] 输出选择设置项（Phase 4）
+- [x] PR #1（2027-01-01 合并）：overlay 几何改由 KWin 上报的工作区区域（`WorkspaceChanged`）驱动；Wayland 下 inset 用逻辑坐标，修复分数缩放和面板预留空间导致的贴底偏移；请求尺寸与实际位置分离，规避旧 configure 回报覆盖新请求（JS 侧 100ms 重试兜底）。
 - [ ] 用 Rain World 实际全屏窗口做一次最终验收（Phase 5）
 
 ### 2.4 Phase 3 退出标准
@@ -165,7 +166,7 @@
 - [x] overlay 布局测试：geometry、持久化迁移、clamp。
 - [x] KWin 持久安装测试：kwinrc 文本、安装/卸载、metadata（`test_kwin_install.py`）。
 - [x] KWin 集成本机脚本：`tools/kwin_integration_check.py`（临时安装/启用、`isScriptLoaded`、恢复配置）。
-- [x] 现有 offscreen 单元回归保持通过（当前全量 61 个测试）。
+- [x] 现有 offscreen 单元回归保持通过（PR #1 合并后全量 70 个测试）。
 - [x] 输出切换回归：HDMI 1.5 → eDP 2.0 → HDMI 1.5，overlay/KWin origin/输入区域一致；持久插件启用时同样通过。
 - [x] 物品输入区域回归：自由长矛不再因 `ax` property 触发输入区域异常（`test_wayland_regions.py`）。
 - [x] 手动验收（用户已确认）：设置、音乐、音频、托盘、雨循环卡片、拖猫、右键菜单、溪流猫抢夺光标/点击解除、overlay 收起/恢复。
@@ -185,6 +186,7 @@
 - [x] 真实左/右键解除：uinput 注入 `BTN_LEFT`/`BTN_RIGHT`，按下后捕获面隐藏、忙碌光标恢复、劫持清空。
 - [ ] 用真实猫行为（石头命中、升天、矛、Pyro/Riv 抓取）逐项验收。
 - [x] 多输出逃逸验收：uinput 持续移动指针到 eDP-1，捕获面 `leaveEvent` 结束劫持，光标留在 `(569,354)`，没有被拉回。短促移动仍可能被 40 Hz 重定位抵消。
+- [x] PR #1（2027-01-01 合并）：捕获面记录 `pointer_position`，抢光标优先复用已取得指针焦点的主表面；写入按指针事件去重（目标 0.75px 内跳过、同请求 50ms 内去重）；捕获面按键/滚轮/离开即释放；忙碌样式限定在捕获表面；放置/移除模式在 Wayland 改用整窗输入区域（不再 grabMouse），消除鼠标抓取警告。
 - [ ] Rain World 全屏 + 光标劫持组合验收。
 
 ### 4.4 文档与 CI
@@ -266,3 +268,4 @@
 - 2026-10-25 真机 KWin 验证：把几何/光标脚本和快捷键脚本拆成 `slugcatpet-runtime` 与 `slugcatpet-hotkeys`；动作名按键位哈希。实测 meow、HUD、freeze、quit 按下/松开；把 freeze 改到 `Ctrl+Alt+0` 后旧 `Ctrl+Alt+2` 绑定被清除，重启应用后同一组键仍能触发。Lizard Pet 在本机 Wayland 会话启动，KWin 脚本加载成功且无报错。
 - 2026-10-22 音乐列表改为按目录和文件名自然排序（`1, 2, …, 10, 11, …, 100`），新增 2 个回归测试，全量 61 个测试通过。
 - 2026-11-17 合并上游 v1.3.4（`0853bdb`）：引入窗口内不下雨选项（`rain_window_block`）、雨贴图缓存/释放与斜度优化、珍珠编辑/雨的循环改进、猫让路和被踩猫下地逻辑、vsync 真实时长校正、运行日志与 Steam 库缓存。保留本分支的 native Wayland/KWin 适配、自定义全局热键、喵叫、catless 模式、Lizard Pet、Rain World 配乐导入与自然排序。合并后 61 个测试、Ruff、格式、参数文档和两份渲染后的 KWin 脚本 `node --check` 通过；三个行为场景的物理状态与上游 v1.3.4 基线逐 tick 一致，渲染帧哈希仍受平台差异影响。用户原有的 `pyproject.toml` 依赖大小写和 `uv.lock` 镜像/revision 改动在合并提交后恢复为未暂存状态，不进入合并提交。
+- 2027-01-01 合并 PR #1（贡献者 Wing-summer，合并提交 `d8d3d8a`）：overlay 贴底偏移修复（KWin workspace 几何 + 逻辑坐标 inset + configure 重试）、scene layer 节能提交（子表面按内容裁剪、输入区域与父窗口绘制合并提交）、Wayland 节能自动帧率上限 30 FPS、KWin 窗口快照拖动节流、光标写入去重与主表面复用、放置/移除模式输入区域、深色主题对比度。合并前本地验证：70 个单元测试、`ruff check`/`ruff format --check`/`params_doc --check`/两份 KWin 脚本 `node --check` 通过；`behavior_check` 三个场景物理状态与 main 一致，`trouble` 仍是已知绘制边界误报。CI 的格式失败由维护者在 PR 分支补跑 `ruff format`（`f33f266`，纯格式）后合并；合并后 main 的 Linux/Windows CI 均 success。
