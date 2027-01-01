@@ -646,7 +646,11 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         active_grab = any(pet.behavior is not None and pet.behavior.grab.active for pet in self.pets)
         modal_card = any(w.isVisible() for w in self._overlay_cards)
         full = (
-            self.debug or self._place_mode or self._drag is not None or active_grab or modal_card
+            self.debug
+            or self._place_mode
+            or self._drag is not None
+            or active_grab
+            or modal_card
             or self._cursor_capture_surface is self
         )
         return interaction_region(
@@ -674,8 +678,10 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
         if not force and region == self._last_input_region:
             return
         self._last_input_region = QRegion(region)
-        reuse_buffer = commit and handle.isExposed() and self._root_buffer == (
-            handle.winId(), self.size(), self.devicePixelRatioF()
+        reuse_buffer = (
+            commit
+            and handle.isExposed()
+            and self._root_buffer == (handle.winId(), self.size(), self.devicePixelRatioF())
         )
         self._backend.set_input_region(self, region, commit=commit, reuse_buffer=reuse_buffer)
 
@@ -750,7 +756,9 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
                 if self._cursor_capture_surface is self:
                     self.stop_cursor_hijack()
             elif self._cursor_capture_surface is self and kind in (
-                QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonDblClick,
+                QEvent.Type.Wheel,
             ):
                 self.stop_cursor_hijack()
                 return True
@@ -1970,7 +1978,9 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
             return False
         # Wayland 子表面在父窗口的 QWidget 之上。重叠时沿用原绘制顺序。
         return not any(
-            isinstance(child, QWidget) and not child.isWindow() and child.isVisible()
+            isinstance(child, QWidget)
+            and not child.isWindow()
+            and child.isVisible()
             and self._scene_contents.intersects(child.geometry())
             for child in self.children()
         )
@@ -1978,7 +1988,9 @@ class PetWindow(EffectsMixin, ItemHost, QWidget):
     def _present_scene_layer(self):
         handle = self.windowHandle()
         if (
-            not self.cfg_power_save or not self._backend.supports_geometry or handle is None
+            not self.cfg_power_save
+            or not self._backend.supports_geometry
+            or handle is None
             or not self._scene_layer_fits()
         ):
             self._stop_scene_layer()

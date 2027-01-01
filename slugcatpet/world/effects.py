@@ -52,9 +52,7 @@ class EffectsMixin:
             local_x = round(min(max(local_x, 0.0), width - 1.0))
             local_y = round(min(max(local_y, 0.0), height - 1.0))
             current = surface.pointer_position
-            if current is None or (
-                abs(current.x() - local_x) <= 0.75 and abs(current.y() - local_y) <= 0.75
-            ):
+            if current is None or (abs(current.x() - local_x) <= 0.75 and abs(current.y() - local_y) <= 0.75):
                 last_warp = None
                 return
             warp = (local_x, local_y, current)

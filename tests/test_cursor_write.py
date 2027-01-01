@@ -150,8 +150,9 @@ class WaylandCursorWriterTests(unittest.TestCase):
         area = QRect(0, 35, 1755, 1062)
         surface = _FakeOverlay(area, QRect(0, 0, 1755, 1062))
         surface.pointer_position = None
-        with mock.patch.object(QCursor, "setPos") as set_pos, mock.patch(
-            "slugcatpet.world.effects.time.monotonic", side_effect=[0.0, 0.02, 0.07]
+        with (
+            mock.patch.object(QCursor, "setPos") as set_pos,
+            mock.patch("slugcatpet.world.effects.time.monotonic", side_effect=[0.0, 0.02, 0.07]),
         ):
             writer = EffectsMixin._wayland_cursor_writer(surface, 1.75, surface, area.topLeft())
             writer(350, 411.25)
