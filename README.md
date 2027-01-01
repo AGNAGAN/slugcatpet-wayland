@@ -32,7 +32,7 @@ SlugcatPet 用 Python + PySide6 复刻《Rain World》蛞蝓猫的质点物理�
 - **物理与行为**：两节质点身体、爬杆/横杆/杆网寻路、游泳/憋气/无重力、捕猎、分享食物、挨着睡、让路。
 - **环境**：雨循环、挡雨窗口、洪水、暴风雪、无重力；物品和珍珠文字编辑。
 - **外观**：Dress My Slugcat 皮肤，头/脸/身体/手臂/臀/腿/尾巴可混搭，支持颜色、配件和尾巴形状。
-- **声音**：场景配乐、雨声、喵叫；可从正版 Rain World 选择性导入配乐。
+- **声音**：场景配乐、雨声、按键和随机喵叫；可从正版 Rain World 选择性导入配乐。
 - **交互**：托盘、全局热键、定格/单步、手动控制、状态 HUD、开机自启。
 - **Linux/Wayland**：单 overlay + 动态输入区域、KWin 置顶/全屏检测/挡雨窗口/全局热键、光标写入 best-effort。
 - **附加应用**：`lizardpet`（没有猫和天气，场上只有蜥蜴、杆和蛋虫）可从源码启动。
@@ -230,7 +230,7 @@ uv run run_lizardpet.py
 ### 上游与版本
 
 - 上游项目：[lingxiaojun/slugcatpet](https://github.com/lingxiaojun/slugcatpet)
-- 本 fork 当前基于上游 **v1.3.4**（`0853bdb`），合并提交 `9053500`
+- 本 fork 已合并上游 **v1.3.4**（`0853bdb`，合并提交 `9053500`）及其后的随机喵叫/表盘锁定（`757d1a6`，合并提交 `f574f01`）
 - 上游演示视频：[Bilibili 合集](https://space.bilibili.com/1810584454/lists?sid=8504199)
 - 本地改动以 Native Wayland/KWin 适配和 Linux 桌面集成为主；上游版本更新会继续合并。
 
@@ -256,7 +256,7 @@ sorting.
 - **Physics and behavior**: two-chunk bodies, poles and beam networks, swimming, diving, zero gravity, hunting, food sharing, huddling, and yielding.
 - **Environment**: rain cycles, rain-blocking windows, floods, blizzards, zero gravity, items, and pearl text editing.
 - **Appearance**: Dress My Slugcat skins with per-part mixing, colors, accessories, and tail shape.
-- **Audio**: scene music, rain, meows, and selective Rain World music import.
+- **Audio**: scene music, rain, push-to-meow and random meows, and selective Rain World music import.
 - **Interaction**: tray, global hotkeys, freeze/step, manual control, status HUD, and autostart.
 - **Linux/Wayland**: one overlay with dynamic input regions, KWin topmost/fullscreen/rain-shelter/global-hotkey support, and best-effort cursor writing.
 - **Extra app**: `lizardpet` (catless mode) can be run from source.
@@ -459,7 +459,7 @@ It currently has no separate Linux installer entry.
 ### Upstream and version
 
 - Upstream: [lingxiaojun/slugcatpet](https://github.com/lingxiaojun/slugcatpet)
-- This fork is based on upstream **v1.3.4** (`0853bdb`), merge commit `9053500`
+- This fork has merged upstream **v1.3.4** (`0853bdb`, merge commit `9053500`) and the later random-meows/dial-lock commit (`757d1a6`, merge commit `f574f01`)
 - Upstream demo videos: [Bilibili collection](https://space.bilibili.com/1810584454/lists?sid=8504199)
 - Local changes focus on the native Wayland/KWin port and Linux desktop integration. Upstream releases are merged regularly.
 
