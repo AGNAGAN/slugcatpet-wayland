@@ -17,6 +17,7 @@ from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
 from PySide6.QtGui import QGuiApplication, QRegion
 
 from ..._paths import user_dir
+from ...tuning import RAIN_SHELTER_POLL_MS
 from ...control.hotkey import (
     FROZEN_KEYS,
     GLOBAL_KEYS,
@@ -114,6 +115,7 @@ def _shortcut_specs(keys=None) -> list[dict]:
 class _BridgeService(QObject):
     cursor_moved = Signal(int, int)
     overlay_geometry_changed = Signal(int, int, int, int)
+    workspace_changed = Signal(str, QRect, QRect)
     fullscreen_changed = Signal(bool, int, int, int, int)
     window_list_changed = Signal(str)
     hotkey_pressed = Signal(int)
@@ -127,6 +129,13 @@ class _BridgeService(QObject):
     @Slot(int, int, int, int)
     def OverlayGeometryChanged(self, x: int, y: int, w: int, h: int) -> None:
         self.overlay_geometry_changed.emit(x, y, w, h)
+
+    @Slot(str, int, int, int, int, int, int, int, int)
+    def WorkspaceChanged(self, name, ax, ay, aw, ah, gx, gy, gw, gh) -> None:
+        area = QRect(ax, ay, aw, ah)
+        geo = QRect(gx, gy, gw, gh)
+        if not area.isEmpty() and geo.contains(area):
+            self.workspace_changed.emit(name, area, geo)
 
     @Slot(bool, int, int, int, int)
     def FullscreenChanged(self, full: bool, x: int, y: int, w: int, h: int) -> None:
@@ -155,6 +164,7 @@ class WaylandKWinBackend(QObject, DesktopBackend):
     name = "kwin"
     cursor_moved = Signal(int, int)
     overlay_geometry_changed = Signal(int, int, int, int)
+    workspace_changed = Signal(str, QRect, QRect)
     fullscreen_changed = Signal(bool, int, int, int, int)
     window_list_changed = Signal(str)
     hotkey_pressed = Signal(int)
@@ -165,7 +175,7 @@ class WaylandKWinBackend(QObject, DesktopBackend):
         QObject.__init__(self)
         self._window = None
         self._target_screen = ""
-        self._rect = QRect()
+        self._rect = QRect()  # 请求的矩形，实际位置由 _origin 单独记录。
         self._origin = (0, 0)
         self._cursor: tuple[int, int] | None = None
         self._script_loaded = False
@@ -188,6 +198,7 @@ class WaylandKWinBackend(QObject, DesktopBackend):
         self._service = _BridgeService(self)
         self._service.cursor_moved.connect(self._on_cursor)
         self._service.overlay_geometry_changed.connect(self._on_overlay_geometry)
+        self._service.workspace_changed.connect(self.workspace_changed.emit)
         self._service.fullscreen_changed.connect(self._on_fullscreen)
         self._service.window_list_changed.connect(self._on_window_list)
         self._service.hotkey_pressed.connect(self.hotkey_pressed.emit)
@@ -396,10 +407,10 @@ class WaylandKWinBackend(QObject, DesktopBackend):
     def cursor_global(self) -> tuple[int, int] | None:
         return self._cursor
 
-    def set_input_region(self, window, region: QRegion) -> bool:
+    def set_input_region(self, window, region: QRegion, *, commit=True, reuse_buffer=False) -> bool:
         from .input import set_input_region
 
-        return set_input_region(window, region)
+        return set_input_region(window, region, commit=commit, reuse_buffer=reuse_buffer)
 
     # ---- 全屏与窗口快照 -----------------------------------------------
 
@@ -632,6 +643,7 @@ class WaylandKWinBackend(QObject, DesktopBackend):
             "@OVERLAY_Y@": str(rect.y()),
             "@OVERLAY_W@": str(rect.width()),
             "@OVERLAY_H@": str(rect.height()),
+            "@SHELTER_UPDATE_MS@": str(RAIN_SHELTER_POLL_MS),
             # 快捷键单独放在 slugcatpet-hotkeys 脚本里。几何脚本会随输出/
             # overlay 尺寸反复重载，不能让重载顺手把 KGlobalAccel 动作注册
             # 第二遍——KWin 对已存在动作不会重新绑定回调。
@@ -725,7 +737,6 @@ class WaylandKWinBackend(QObject, DesktopBackend):
 
     def _on_overlay_geometry(self, x: int, y: int, w: int, h: int) -> None:
         self._origin = (x, y)
-        self._rect = QRect(x, y, w, h)
         log.debug("KWin bridge: overlay geometry %s,%s %sx%s", x, y, w, h)
         self.overlay_geometry_changed.emit(x, y, w, h)
 

@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QRect
 
+from slugcatpet import tuning
 from slugcatpet.platform.backend import DesktopBackend
 from slugcatpet.platform.wayland import kwin_bridge, kwin_install
 from slugcatpet.platform.wayland.kwin_bridge import WaylandKWinBackend
-from slugcatpet.window import PetWindow
+from slugcatpet.window import PetWindow, compute_geometry
 
 
 class _CursorBackend(DesktopBackend):
@@ -56,6 +57,7 @@ class ScriptRenderTests(unittest.TestCase):
             "@CAPTURE_CAPTION@",
             "@TARGET_SCREEN@",
             "@OVERLAY_W@",
+            "@SHELTER_UPDATE_MS@",
             "@DBUS_SERVICE@",
         ):
             self.assertNotIn(token, text)
@@ -63,6 +65,7 @@ class ScriptRenderTests(unittest.TestCase):
         self.assertIn('var CAPTURE_CAPTION = "SlugcatPet Cursor Capture";', text)
         self.assertIn("var OVERLAY_W = 1440;", text)
         self.assertIn("var OVERLAY_H = 932;", text)
+        self.assertIn(f"var SHELTER_UPDATE_MS = {tuning.RAIN_SHELTER_POLL_MS};", text)
         self.assertIn('var SERVICE = "org.slugcatpet.Bridge";', text)
         self.assertIn("function applyCapture(w)", text)
         self.assertIn("var HOTKEYS = [];", text)
@@ -101,6 +104,48 @@ class CursorTests(unittest.TestCase):
     def test_last_local_pointer_is_used_without_bridge(self):
         win = _FakeWindow(_CursorBackend(None), last=(123.0, 44.0))
         self.assertEqual(win.cursor_logical(), (123.0, 44.0))
+
+
+class WorkspaceGeometryTests(unittest.TestCase):
+    def test_stale_frame_does_not_replace_requested_geometry(self):
+        requested = QRect(0, 35, 1755, 1062)
+        reports = []
+        backend = SimpleNamespace(
+            _rect=requested,
+            overlay_geometry_changed=SimpleNamespace(emit=lambda *rect: reports.append(rect)),
+        )
+        WaylandKWinBackend._on_overlay_geometry(backend, 0, 35, 1755, 1097)
+        self.assertEqual(backend._rect, requested)
+        self.assertEqual(backend._origin, (0, 35))
+        self.assertEqual(reports, [(0, 35, 1755, 1097)])
+
+    def test_top_panel_keeps_overlay_and_floor_inside_fractional_scale_output(self):
+        screen = QRect(0, 0, 1755, 1097)
+        area = QRect(0, 35, 1755, 1062)
+        geom = compute_geometry(area, screen, 2, wayland=True)
+        self.assertEqual(area.y() + geom["win_h"], screen.y() + screen.height())
+        self.assertEqual(area.y() + geom["HL"] * 2, screen.y() + screen.height())
+
+    def test_bottom_panel_keeps_floor_at_work_area_on_offset_output(self):
+        screen = QRect(-1755, 900, 1755, 1097)
+        area = QRect(-1755, 900, 1755, 1057)
+        geom = compute_geometry(area, screen, 2, wayland=True)
+        self.assertEqual(geom["win_h"], screen.height())
+        self.assertEqual(geom["HL"] * 2, area.height())
+        self.assertEqual(geom["ground_inset"], 40)
+
+
+class PowerSaveTests(unittest.TestCase):
+    def test_wayland_auto_limit_respects_power_save(self):
+        window = SimpleNamespace(
+            _wayland=True,
+            cfg_power_save=True,
+            _WAYLAND_POWER_SAVE_FPS=PetWindow._WAYLAND_POWER_SAVE_FPS,
+        )
+        self.assertEqual(PetWindow._auto_rate_limit(window, 165), 30)
+        self.assertEqual(PetWindow._auto_rate_limit(window, 25), 25)
+        window.cfg_power_save = False
+        self.assertEqual(PetWindow._auto_rate_limit(window, 165), 165)
 
 
 if __name__ == "__main__":

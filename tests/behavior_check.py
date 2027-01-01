@@ -293,13 +293,13 @@ def _check_painted_bounds(win, img):
     ys, xs = np.nonzero(a)
     if not len(xs):
         return
-    r = win._painted.united(win._static_last[1])  # 静态内容须在它记下的范围内
-    if not (
-        r.left() <= xs.min() and xs.max() <= r.right() and r.top() <= ys.min() and ys.max() <= r.bottom()
-    ):
-        raise AssertionError(
-            f"painted pixels {xs.min()},{ys.min()}..{xs.max()},{ys.max()} outside recorded bounds {r}"
-        )
+    region = win._scene_painted.united(win._static_last[1]).united(win._ambient_shown)
+    covered = np.zeros(xs.shape, dtype=bool)
+    for r in region:
+        covered |= (xs >= r.left()) & (xs <= r.right()) & (ys >= r.top()) & (ys <= r.bottom())
+    if not covered.all():
+        idx = np.flatnonzero(~covered)[0]
+        raise AssertionError(f"painted pixel {xs[idx]},{ys[idx]} outside recorded region {region}")
 
 
 def run_scenario(name: str, home: Path) -> tuple[list, dict]:

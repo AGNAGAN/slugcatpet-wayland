@@ -27,6 +27,7 @@ from ...gameassets import (
     remember_install,
 )
 from ...i18n import t
+from ..theme import qss
 from ..widgets.dialogs import CardDialog
 
 _ROLE = Qt.ItemDataRole.UserRole
@@ -66,6 +67,7 @@ class RainWorldMusicDialog(CardDialog):
 
     def __init__(self, player, write_state, parent=None):
         super().__init__(t("music_game_title"), parent, width=620)
+        self._card.setStyleSheet(qss.FORM + qss.MUSIC_EXTRA)
         self._player = player
         self._write_state = write_state
         self._out_dir = rainworld_music_dir()
@@ -83,7 +85,7 @@ class RainWorldMusicDialog(CardDialog):
     def _build(self):
         hint = QLabel(t("music_game_hint"))
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: palette(mid);")
+        hint.setStyleSheet(qss.DIM_TEXT)
         self.body.addWidget(hint)
 
         path_row = QHBoxLayout()
@@ -124,7 +126,7 @@ class RainWorldMusicDialog(CardDialog):
         self.body.addWidget(self._list)
 
         self._count = QLabel()
-        self._count.setStyleSheet("color: palette(mid);")
+        self._count.setStyleSheet(qss.DIM_TEXT)
         self.body.addWidget(self._count)
 
         self._progress = QProgressBar()

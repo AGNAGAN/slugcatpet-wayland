@@ -24,6 +24,7 @@ var IFACE = "@DBUS_INTERFACE@";
 
 var MIN_SIDE = 24;
 var MIN_CURSOR_MS = 33;  // ~30 Hz
+var SHELTER_UPDATE_MS = @SHELTER_UPDATE_MS@;
 var OVERLAY_FOCUS_GRACE_MS = 1000;
 
 var overlay = null;
@@ -31,10 +32,25 @@ var overlayPid = 0;
 var monitored = {};
 var lastFullscreen = "";
 var lastWindowList = null;
+var shelterUpdate = new QTimer();
+shelterUpdate.singleShot = true;
+shelterUpdate.interval = SHELTER_UPDATE_MS;
+shelterUpdate.timeout.connect(sendWindowList);
+var lastWorkspace = null;
 var lastCursorMs = 0;
 var lastActive = null;
 var lastExternalActive = null;
 var overlayMappedAt = 0;
+var placementRetried = false;
+var placementRetry = new QTimer();
+placementRetry.singleShot = true;
+placementRetry.interval = 100;
+placementRetry.timeout.connect(function () {
+    if (overlay && !atRequestedGeometry(overlay)) {
+        placementRetried = true;
+        applyOverlay(overlay);
+    }
+});
 
 function isOverlay(w) {
     if (!w) {
@@ -54,6 +70,7 @@ function rememberOverlay(w) {
     if (!overlay) {
         overlay = w;
         overlayPid = w.pid || 0;
+        placementRetried = false;
     }
 }
 
@@ -150,6 +167,41 @@ function sendGeometry(w) {
     callDBus(SERVICE, PATH, IFACE, "OverlayGeometryChanged",
              Math.round(r.x), Math.round(r.y),
              Math.round(r.width), Math.round(r.height));
+    // 旧 configure 可能在新脚本启动后才被客户端确认，覆盖刚设置的尺寸。
+    if (w && !placementRetried && !placementRetry.active && !atRequestedGeometry(w)) {
+        placementRetry.start();
+    }
+}
+
+function logicalRect(r) {
+    var x = Math.round(r.x);
+    var y = Math.round(r.y);
+    return [x, y, Math.round(r.x + r.width) - x, Math.round(r.y + r.height) - y];
+}
+
+function atRequestedGeometry(w) {
+    var r = logicalRect(w.frameGeometry);
+    return r[0] === OVERLAY_X && r[1] === OVERLAY_Y && r[2] === OVERLAY_W && r[3] === OVERLAY_H;
+}
+
+function sendWorkspace() {
+    var output = workspace.screens.find(function (screen) {
+        return String(screen.name) === TARGET_SCREEN;
+    });
+    if (!output) {
+        return;
+    }
+    var desktop = workspace.currentDesktopForScreen
+        ? workspace.currentDesktopForScreen(output) : workspace.currentDesktop;
+    var area = logicalRect(workspace.clientArea(KWin.MaximizeArea, output, desktop));
+    var geo = logicalRect(workspace.clientArea(KWin.FullScreenArea, output, desktop));
+    var payload = area.concat(geo).join(":");
+    if (payload === lastWorkspace) {
+        return;
+    }
+    lastWorkspace = payload;
+    callDBus(SERVICE, PATH, IFACE, "WorkspaceChanged", TARGET_SCREEN,
+             area[0], area[1], area[2], area[3], geo[0], geo[1], geo[2], geo[3]);
 }
 
 function applyOverlay(w) {
@@ -218,7 +270,10 @@ function monitorWindow(w) {
             // 必须等 KWin 真正改完后再推一次，否则 Python 的 origin 会落后一屏。
             sendGeometry(w);
         }
-        sendWindowList();
+        if (w.dock) {
+            sendWorkspace();
+        }
+        scheduleWindowList();
         if (workspace.activeWindow === w) {
             sendFullscreen();
         }
@@ -238,7 +293,7 @@ function monitorWindow(w) {
             overlay = null;
             overlayPid = 0;
         }
-        sendWindowList();
+        scheduleWindowList();
         sendFullscreen();
     });
 }
@@ -285,6 +340,13 @@ function isShelter(w) {
         return g && g.width >= MIN_SIDE && g.height >= MIN_SIDE;
     } catch (e) {
         return false;
+    }
+}
+
+function scheduleWindowList() {
+    // 窗口拖动时几何通知可达到显示器刷新率，挡雨只按客户端的采样频率更新。
+    if (!shelterUpdate.active) {
+        shelterUpdate.start();
     }
 }
 
@@ -367,6 +429,7 @@ function scan() {
         applyCapture(w);
         monitorWindow(w);
     }
+    sendWorkspace();
     sendWindowList();
     sendFullscreen();
     sendCursor();
@@ -408,7 +471,10 @@ workspace.windowAdded.connect(function (w) {
     }
     restoreUserFocus(w);
     monitorWindow(w);
-    sendWindowList();
+    if (w.dock) {
+        sendWorkspace();
+    }
+    scheduleWindowList();
     sendFullscreen();
 });
 workspace.windowRemoved.connect(function (w) {
@@ -427,7 +493,8 @@ workspace.windowRemoved.connect(function (w) {
     if (w === lastActive) {
         lastActive = lastExternalActive;
     }
-    sendWindowList();
+    sendWorkspace();
+    scheduleWindowList();
     sendFullscreen();
 });
 workspace.windowActivated.connect(function (w) {
@@ -446,11 +513,12 @@ workspace.windowActivated.connect(function (w) {
     sendFullscreen();
 });
 workspace.currentDesktopChanged.connect(function () {
-    sendWindowList();
+    sendWorkspace();
+    scheduleWindowList();
     sendFullscreen();
 });
 workspace.currentActivityChanged.connect(function () {
-    sendWindowList();
+    scheduleWindowList();
     sendFullscreen();
 });
 workspace.screensChanged.connect(function () {
